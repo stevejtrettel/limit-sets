@@ -8,6 +8,10 @@
  *    interior points, a simplex, and a random cloud checked against brute force.
  * 2. hull3 on the real thing: the C-32 cone's 254 rays through the notebook
  *    chart — every ray inside the hull (zero residual), Euler characteristic 2.
+ * 2a. hull3 on a TRUNCATED piece — flat lids, wide range, points on the cut —
+ *    which is where an incremental hull can mis-read the visible cap and stitch a
+ *    non-convex surface that then grows without bound. Pins closedness (χ = 2), a
+ *    bounded face count, and the runtime.
  * 2b. the rosette covector u = (5,11,14,11,5,1): exactly (BigInt) one-signed on
  *    all 6 × 254 rays of the rotations, so all six Sᵏ·K are bounded in one affine
  *    patch — and no coordinate patch manages that.
@@ -32,9 +36,12 @@
 import { convexHull3, convexHull3Sparse, hullViolation, type Hull3, type Vec3 } from '../../src/core/hull3.ts';
 import { makeOrthographicCamera, makePerspectiveCamera, viewFrameAt } from '../../src/core/camera.ts';
 import {
-  c32Chart, coneBoundedInChart, copyChartPieces, copyCone, copiesFor,
+  c32Chart, coneBoundedInChart, copyChartPieces, copyClipExtent, copyCone, copiesFor,
   ROSETTE_SIGNS, ROSETTE_U,
 } from '../../src/examples/hypergeometric/c32-domain.ts';
+import { figureById, figureAction, seedPaperFigure } from '../../src/examples/hypergeometric/paperFigures.ts';
+import { generateOrbit } from '../../src/core/orbit.ts';
+import { fitPCAChartEmbedding } from '../../src/core/chart.ts';
 import { c32Cone } from '../../src/examples/hypergeometric/c32-cone.ts';
 import { clipBoxFaces, embedRays } from '../../src/core/convexChart.ts';
 import { drawConvexBody, glassDepth, DEFAULT_BODY_STYLE } from '../../src/render/convexBody.ts';
@@ -166,6 +173,59 @@ let basePts!: (Vec3 | null)[];
     if (h.degenerate || hullViolation(live, h) > 1e-9) bad++;
   }
   check('nested T⁻¹Sᵏ·K: all 6 hull cleanly', bad === 0, `${bad} bad`);
+}
+
+// ─── 2a. hull3 on a TRUNCATED piece — the runaway this guards against ────────
+//
+// A copy that crosses the hyperplane at infinity is drawn as a truncated half,
+// and its projected cloud is exactly the hard case for an incremental hull: flat
+// lids, wide dynamic range, points sitting on the cut. There the eps-visibility
+// test can report a visible cap that is not simply connected; stitching that
+// leaves overlapping triangles, the surface stops being convex, and each later
+// point then sees more faces than the last.
+//
+// Measured on this very case before `convexHull3` checked its horizon: 177 points
+// produced 982,797 faces with χ = 982,755 in 8 s, and the same figure at render
+// size exhausted the heap. So what is pinned here is not a face count but the two
+// properties that failure destroyed — a CLOSED surface (χ = 2) and a bounded one
+// — plus the residual staying small enough that the picture is still the body.
+//
+// The chart is the orbit's OWN first PCA axis, i.e. what you get by framing a
+// domain figure in a normal chart rather than the ℙ(K)-adapted one. It is
+// deterministic: same figure, same pinned seed, same depth, same chart.
+console.log('\nhull3 — a copy truncated at infinity (the horizon-cycle guard)');
+
+{
+  const fig = figureById('dom-nested');
+  const action = figureAction(fig);
+  const orbit = generateOrbit(action, seedPaperFigure(action).basepoint, 8);
+  const pca = fitPCAChartEmbedding(orbit, 0);
+  const extent = copyClipExtent('nested', pca);
+
+  let pieces = 0, worstFaces = 0, worstResidual = 0, badEuler = 0;
+  const t0 = Date.now();
+  for (const copy of [...copiesFor('nested'), ...copiesFor('base')]) {
+    for (const piece of copyChartPieces(copy.g, pca, extent)) {
+      if (!piece.clipped) continue;
+      pieces++;
+      const pts = embedRays(piece.rays, pca) as (Vec3 | null)[];
+      const live = pts.filter((p): p is Vec3 => p !== null);
+      const h = convexHull3Sparse(pts);
+      if (h.degenerate) continue;
+      const V = new Set(h.faces.flatMap((f) => f.loop)).size;
+      if (V - h.edges.length + h.faces.length !== 2) badEuler++;
+      worstFaces = Math.max(worstFaces, h.faces.length);
+      worstResidual = Math.max(worstResidual, hullViolation(live, h));
+    }
+  }
+  const ms = Date.now() - t0;
+  check('truncated pieces exist in a PCA chart (the case is really being tested)',
+    pieces > 0, `${pieces} clipped piece(s)`);
+  check('every truncated piece is a closed surface (χ = 2)', badEuler === 0, `${badEuler} broken`);
+  check('face count stays bounded — no runaway', worstFaces < 1000, `worst ${worstFaces} faces`);
+  check('hull still contains the cloud to within a few percent of its scale',
+    worstResidual < 0.05, `worst residual ${worstResidual.toExponential(1)}`);
+  check('and it is fast', ms < 5000, `${ms} ms for ${pieces} piece(s)`);
 }
 
 // ─── 2b. the rosette covector ────────────────────────────────────────────────

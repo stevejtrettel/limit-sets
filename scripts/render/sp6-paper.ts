@@ -12,9 +12,18 @@
  * FRAMING. Frame the figure in the `sp6-paper` demo and hit "save framing for
  * render"; that writes outputs/presets/sp6-paper-view-preset.json, which this
  * script reads by default and which pins the camera, the chart and the figure.
- * `--no-preset` forces the PCA autofit instead. A preset holds exactly one
- * figure, so rendering the whole nine-panel set means re-framing each one — or
- * running the rest with `--no-preset`.
+ * `--no-preset` forces the PCA autofit instead.
+ *
+ * That file holds ONE FRAMING PER PANEL, because the demo remembers a camera per
+ * figure — the top level is the figure you framed last (so a bare
+ * `node scripts/render/sp6-paper.ts` reproduces exactly what was on screen), and
+ * `figures.<id>` holds every framing saved so far. Naming an id renders that
+ * panel's framing, so the whole set goes out without re-framing between runs:
+ *
+ *   for f in arith-1 thin-1 c32 dom-nested; do node scripts/render/sp6-paper.ts $f 15; done
+ *
+ * A figure with no saved framing falls back to the autofit rather than borrowing
+ * someone else's camera.
  *
  * DEPTH COSTS MORE THAN THE APPENDIX SET. These are degree-6 symplectic groups
  * on the 4-letter free alphabet {A, A⁻¹, B, B⁻¹}, so the word tree is 3^N,
@@ -30,6 +39,10 @@
  *
  * TONE. Figures render on white, per the house rule. A dim limit set gets fixed
  * with `--tone` (try 0.4–0.6) and `--gamma`, never with `--bg black`.
+ *
+ * LINEWORK. `--back-edges S` sets how much lighter linework gets for being behind
+ * the body: the default 0.5 is the hidden-line cue, 1 the live viewer's uniform
+ * weight (see BACK_EDGES below).
  */
 import { runRender, type OverlayContext } from './renderDriver.ts';
 import {
@@ -38,14 +51,16 @@ import {
 } from '../../src/examples/hypergeometric/paperFigures.ts';
 import { paletteForSymplectic } from '../../src/examples/hypergeometric/palette.ts';
 import type { ViewPreset } from '../../src/examples/hypergeometric/viewPreset.ts';
+import { framingFor } from '../../src/examples/hypergeometric/paperPreset.ts';
 import { embeddingFromPreset } from '../../src/core/viewPreset.ts';
 import { fitAutoChartEmbedding, type ChartEmbedding } from '../../src/core/chart.ts';
 import {
-  c32Chart, copiesFor, copyCone, copyChartPieces, copyClipExtent, coneBoundedInChart,
+  c32Chart, copiesFor, baseCopies, copyCone, copyChartPieces, copyClipExtent, coneBoundedInChart,
   DEFAULT_COORD, DEFAULT_DENOM, DEFAULT_AXES, type Copy,
 } from '../../src/examples/hypergeometric/c32-domain.ts';
 import { convexHull3Sparse, hullViolation, type Vec3 } from '../../src/core/hull3.ts';
-import { drawConvexBody, DEFAULT_BODY_STYLE } from '../../src/render/convexBody.ts';
+import { drawConvexBody, DEFAULT_BODY_STYLE, type ConvexBodyStyle } from '../../src/render/convexBody.ts';
+import type { RGB } from '../../src/render/lineRaster.ts';
 import type { SceneEmbedding } from '../../src/core/scene.ts';
 
 // ─── Domain overlay ℙ(K) — the Fig 4 figures ────────────────────────────────
@@ -58,8 +73,29 @@ import type { SceneEmbedding } from '../../src/core/scene.ts';
 // `c32-domain` and `render/convexBody`; only the configuration differs.
 
 const DOMAIN_OPACITY = 0.85;
-const hex = (c: number): Vec3 =>
-  [((c >> 16) & 255) / 255, ((c >> 8) & 255) / 255, (c & 255) / 255];
+/** 0xRRGGBB → an 0..255 triple — the rasterizers' color convention, NOT the
+ *  0..1 floats three.js takes. Scaling these down turns every copy near-black. */
+const hex = (h: number): RGB => [(h >> 16) & 255, (h >> 8) & 255, h & 255];
+
+/**
+ * FRONT VS BACK LINEWORK — how much lighter an edge gets for being round the
+ * back, as one fraction applied to both its width and its opacity.
+ *
+ * The figure wants the hidden-line cue, so 0.5 is the default: buried linework is
+ * thinned and lightened AND laid under the glass, which is what makes a wireframe
+ * read as a solid on the page. This is the one place the offline figure knowingly
+ * departs from the screen — the live viewer has no such cue, drawing every edge
+ * as one tube of one weight and letting the translucent body (which writes no
+ * depth) dim whatever falls behind it. `--back-edges 1` reproduces that.
+ *
+ *   --back-edges 0.5     the hidden-line cue (default, as scripts/render/c32.ts)
+ *   --back-edges 1       screen parity — one weight, dimmed only by the glass
+ */
+const BACK_EDGES = (() => {
+  const i = process.argv.indexOf('--back-edges');
+  const v = i >= 0 && i + 1 < process.argv.length ? parseFloat(process.argv[i + 1]) : NaN;
+  return Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5;
+})();
 
 /** The chart the render is going through: the preset's, or ℙ(K)-adapted. */
 const domainChart = (preset: ViewPreset | null, fig: PaperFigure): ChartEmbedding =>
@@ -74,7 +110,41 @@ function projectRays(rays: readonly (readonly number[])[], embedding: SceneEmbed
   });
 }
 
-function drawCopy(ctx: OverlayContext, copy: Copy, chart: ChartEmbedding, extent: number, scale: number): void {
+/** A copy in its own hue — the normal weight for the bodies the figure is about. */
+function copyStyle(copy: Copy, scale: number): ConvexBodyStyle {
+  return {
+    ...DEFAULT_BODY_STYLE,
+    faceColor: hex(copy.body), edgeColor: hex(copy.edge), vertexColor: hex(copy.vertex),
+    frontOpacity: DEFAULT_BODY_STYLE.frontOpacity * DOMAIN_OPACITY,
+    backOpacity: DEFAULT_BODY_STYLE.backOpacity * DOMAIN_OPACITY,
+    edgeWidth: DEFAULT_BODY_STYLE.edgeWidth * scale,
+    vertexRadius: 0,
+    backWidthScale: BACK_EDGES, backOpacityScale: BACK_EDGES,
+  };
+}
+
+/**
+ * The containing K: light gray, half the body opacity, a thinner wire. It has to
+ * read as the room the copies sit in rather than as a seventh copy — it is the
+ * only body in the picture that is not one of the images being shown.
+ */
+const FAINT: RGB = [154, 164, 174];
+function containerStyle(scale: number): ConvexBodyStyle {
+  return {
+    ...DEFAULT_BODY_STYLE,
+    faceColor: FAINT, edgeColor: FAINT, vertexColor: FAINT,
+    frontOpacity: DEFAULT_BODY_STYLE.frontOpacity * DOMAIN_OPACITY * 0.5,
+    backOpacity: DEFAULT_BODY_STYLE.backOpacity * DOMAIN_OPACITY * 0.5,
+    edgeWidth: DEFAULT_BODY_STYLE.edgeWidth * scale * 0.7,
+    vertexRadius: 0,
+    backWidthScale: BACK_EDGES, backOpacityScale: BACK_EDGES,
+  };
+}
+
+function drawCopy(
+  ctx: OverlayContext, copy: Copy, chart: ChartEmbedding, extent: number, style: ConvexBodyStyle,
+  parts: { faces: boolean; edges: boolean } = { faces: true, edges: true },
+): void {
   const pieces = copyChartPieces(copy.g, chart, extent);
   if (pieces.length === 0) { ctx.log(`  ${copy.label}: degenerate in this chart, skipped`); return; }
   for (const piece of pieces) {
@@ -84,20 +154,18 @@ function drawCopy(ctx: OverlayContext, copy: Copy, chart: ChartEmbedding, extent
     const live = pts.filter((p): p is Vec3 => p !== null);
     const r = drawConvexBody(ctx.rgba, ctx.imgW, ctx.imgH, {
       points: pts, hull, camera: ctx.camera,
-      style: {
-        ...DEFAULT_BODY_STYLE,
-        faceColor: hex(copy.body), edgeColor: hex(copy.edge), vertexColor: hex(copy.vertex),
-        frontOpacity: DEFAULT_BODY_STYLE.frontOpacity * DOMAIN_OPACITY,
-        backOpacity: DEFAULT_BODY_STYLE.backOpacity * DOMAIN_OPACITY,
-        edgeWidth: DEFAULT_BODY_STYLE.edgeWidth * scale,
-        vertexRadius: 0,
-      },
-      // The true 1-skeleton only survives on an uncut piece; a truncated half is
-      // a different polytope, so it falls back to the hull's own edges.
-      edges: piece.clipped ? undefined : copyCone(copy.g).edges,
-      drawFaces: true, drawEdges: true, drawVertices: false,
+      style,
+      // The hull's OWN edges — the boundary structure of the projected shadow,
+      // which is what the demo draws (`hullEdges: true` in coneDomainMesh) and so
+      // what "render what I see" has to mean here. The cone's true 1-skeleton in
+      // ℝ⁶ is the other option and it is not this picture: its chords cut through
+      // the interior of the shadow, so every edge of the polytope lands on the
+      // figure whether or not it is on the boundary in ℝ³.
+      edges: undefined,
+      drawFaces: parts.faces, drawEdges: parts.edges, drawVertices: false,
       clipExtent: piece.clipped ? extent : undefined,
     });
+    if (!parts.faces) continue;                 // the linework-only pass reports nothing new
     const residual = hullViolation(live, hull);
     const tag = piece.clipped ? `${copy.label} (half ${piece.sign > 0 ? '+' : '−'})` : copy.label;
     ctx.log(`  ${tag}: ${hull.faces.length} faces, ${live.length} corners, ` +
@@ -115,9 +183,21 @@ function drawDomain(ctx: OverlayContext, fig: PaperFigure): void {
   const scale = Math.max(1, Math.max(ctx.imgW, ctx.imgH) / 2000);
   const extent = copyClipExtent(fig.domain.copies, ctx.embedding);
   const unbounded = copies.filter((c) => !coneBoundedInChart(copyCone(c.g), chart)).length;
+  const container = fig.domain.container ? baseCopies()[0] : null;
   ctx.log(`[sp6-paper-render] domain: ${copies.length} copies (${fig.domain.copies}), wireframe + body`
+    + (container ? ', inside a faint K' : '')
     + (unbounded ? `, ${unbounded} unbounded in this chart → drawn as truncated halves` : ''));
-  for (const copy of copies) drawCopy(ctx, copy, chart, extent, scale);
+  // K is drawn in two passes around the copies: its GLASS goes down first, so the
+  // copies composite over it and read as being inside; its LINEWORK goes on last,
+  // because six bodies painted over a gray outline bury it completely and the
+  // containment T⁻¹Sᵏ·K ⊆ K stops being visible — which is the whole figure. On
+  // screen this needs no special handling: the bodies write no depth there, so
+  // K's wire shows through them by itself.
+  const kExtent = container ? copyClipExtent('base', ctx.embedding) : 0;
+  const kStyle = containerStyle(scale);
+  if (container) drawCopy(ctx, container, chart, kExtent, kStyle, { faces: true, edges: false });
+  for (const copy of copies) drawCopy(ctx, copy, chart, extent, copyStyle(copy, scale));
+  if (container) drawCopy(ctx, container, chart, kExtent, kStyle, { faces: false, edges: true });
 }
 
 await runRender<PaperFigure>({
@@ -142,14 +222,22 @@ await runRender<PaperFigure>({
   // and come out as truncated halves. Other figures keep the PCA autofit.
   fitEmbedding: (pilot, f) =>
     (f.domain ? c32Chart(f.domain.coord, DEFAULT_DENOM, DEFAULT_AXES) : fitAutoChartEmbedding(pilot)),
+  // Nine panels, nine cameras, one file — `paperPreset` owns that shape for both
+  // the demo that writes it and this script.
+  selectPreset: (raw, requestedId) => framingFor(raw, requestedId),
+  // So the driver does not read `--back-edges`' value as the positional figure id.
+  extraValueFlags: ['--back-edges'],
   presetEmbedding: (preset) => embeddingFromPreset((preset as unknown as ViewPreset).projection),
 
   // Λ alone would set the frame and crop the domain, so hand the autofit every
   // copy's projected corners too.
   autofitExtras: (embedding, f) => {
     if (!f.domain) return new Float64Array(0);
+    const bodies = f.domain.container
+      ? [...copiesFor(f.domain.copies), ...baseCopies()]   // K frames the picture too
+      : copiesFor(f.domain.copies);
     const pts: number[] = [];
-    for (const copy of copiesFor(f.domain.copies)) {
+    for (const copy of bodies) {
       for (const p of projectRays(copyCone(copy.g).rays, embedding)) {
         if (p) pts.push(p[0], p[1], p[2]);
       }

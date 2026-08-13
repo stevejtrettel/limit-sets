@@ -84,6 +84,15 @@ export const asInvolutions = (mats: readonly Mat[]): Alphabet =>
 export const pairWithInverses = (mats: readonly Mat[]): Alphabet =>
   generatingSet(mats.map((M) => ({ M })));
 
+/** Display labels in `pairWithInverses` code order over `count` free
+ *  generators: a, a⁻¹, b, b⁻¹, … (for formatWord and letter palettes). */
+export function freeLabels(count: number): string[] {
+  const names = 'abcdefgh';
+  const out: string[] = [];
+  for (let i = 0; i < count; i++) out.push(names[i], `${names[i]}⁻¹`);
+  return out;
+}
+
 /** Sphere-normalize a state of dimension `dim` in place (|v| = 1). Replaces the
  *  per-family normalizeS2…S5. */
 export function normalizeSphere(buf: Float64Array, off: number, dim: number): void {

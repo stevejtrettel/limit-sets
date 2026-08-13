@@ -30,6 +30,7 @@
 import type { GroupAction } from './group.ts';
 import { type Complex, complexAbs as cAbs, charPoly, polyRoots } from './linalg.ts';
 import { computeProximalBasepoint } from './orbit.ts';
+import { type PlaneAction, computeProximalPlane } from './grassmannian.ts';
 
 // ─── Word matrix + spectrum ──────────────────────────────────────────────────
 
@@ -108,6 +109,32 @@ export function makeComplexDominantCriterion(
   };
 }
 export const complexDominantCriterion: LoxodromicCriterion = makeComplexDominantCriterion();
+
+/**
+ * P_k-proximality: |λ_k| > |λ_{k+1}| with |λ_k| expanding — the condition for
+ * subspace iteration on a generic k-plane to converge to the span of the top k
+ * eigendirections, i.e. for the word to have an attracting fixed point in
+ * Gr(k, n). No gap is required WITHIN the top k (a complex pair or a modulus
+ * tie there rotates the frame inside a converged plane, which is harmless —
+ * see grassmannian.ts's projector-distance drift). Apply this to the VECTOR
+ * action of the family, whose word matrices carry the true spectrum; the plane
+ * action's word matrices are k stacked copies and would double every modulus.
+ * k = 1 recovers `complexDominantCriterion` minus the top-cluster bound.
+ * Returns |λ_k|.
+ */
+export function makeProximalGapCriterion(
+  k: number,
+  { expand = EXPAND, iso = ISO }: CriterionOpts = {},
+): LoxodromicCriterion {
+  if (!Number.isInteger(k) || k < 1) throw new Error(`makeProximalGapCriterion: bad k = ${k}`);
+  return (eigs) => {
+    if (eigs.length <= k) return null;   // no λ_{k+1} to be isolated from
+    const mag = cAbs(eigs[k - 1]);
+    if (mag < expand) return null;
+    if (cAbs(eigs[k]) > mag * (1 - iso)) return null;
+    return mag;
+  };
+}
 
 // ─── Word enumeration + search ───────────────────────────────────────────────
 
@@ -213,6 +240,68 @@ export function seedFromLoxodromic(
     throw new Error('seedFromLoxodromic: no loxodromic word found and no fallbackWord provided');
   }
   const r = computeProximalBasepoint(action, word, iters);
+  return {
+    basepoint: r.basepoint,
+    word,
+    name: labels ? formatWord(word, labels) : word.join(','),
+    lambdaMax: lox ? lox.lambdaMax : r.lambdaMax,
+    drift: r.drift,
+    fallback: !lox,
+  };
+}
+
+// ─── Plane seeding (Grassmannian limit sets) ─────────────────────────────────
+
+/**
+ * One-call limit-set seeding in Gr(k, n): find the shortest word certified
+ * P_k-proximal on the VECTOR action (true spectrum; see
+ * `makeProximalGapCriterion`), then subspace-iterate it on the PLANE action to
+ * its attracting fixed k-plane. The two actions must be built from the same
+ * Alphabet — one alphabet, two representations of the same walk.
+ *
+ * `Seed.basepoint` is the column-stacked orthonormal n×k frame the plane
+ * action consumes; `drift` is the projector distance of one more γ step (see
+ * grassmannian.ts). Falls back to `fallbackWord` when no certified word is
+ * found within `maxLen`, else throws.
+ */
+export function seedPlaneFromLoxodromic(
+  vecAction: GroupAction,
+  planeAction: PlaneAction,
+  opts: {
+    iters?: number;
+    maxLen?: number;
+    criterion?: LoxodromicCriterion;
+    fallbackWord?: readonly number[];
+    labels?: readonly string[];
+    /**
+     * Starting n×k frame for the subspace iteration (default: a generic
+     * frame). Matters when the word is NOT certified proximal (fallback
+     * path): a degenerate word's attracting object can be a whole family of
+     * fixed planes, and the start decides which member the iteration lands
+     * on — e.g. a block-trivial factor never moves some coordinates, so they
+     * keep their starting values forever.
+     */
+    start?: Float64Array;
+  } = {},
+): Seed {
+  if (
+    vecAction.numGenerators !== planeAction.numGenerators ||
+    vecAction.stateDim !== planeAction.n
+  ) {
+    throw new Error(
+      'seedPlaneFromLoxodromic: vecAction and planeAction must come from one alphabet ' +
+      `(numGenerators ${vecAction.numGenerators} vs ${planeAction.numGenerators}, ` +
+      `stateDim ${vecAction.stateDim} vs n ${planeAction.n})`,
+    );
+  }
+  const { iters = 400, maxLen = 10, fallbackWord, labels, start } = opts;
+  const criterion = opts.criterion ?? makeProximalGapCriterion(planeAction.k);
+  const lox = findLoxodromicWord(vecAction, { maxLen, criterion });
+  const word: number[] | null = lox ? lox.word : (fallbackWord ? [...fallbackWord] : null);
+  if (word === null) {
+    throw new Error('seedPlaneFromLoxodromic: no P_k-proximal word found and no fallbackWord provided');
+  }
+  const r = computeProximalPlane(planeAction, word, iters, start);
   return {
     basepoint: r.basepoint,
     word,

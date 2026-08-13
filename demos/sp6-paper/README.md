@@ -70,14 +70,23 @@ the check that stops a figure swap from quietly falsifying the text.
 
 Nine panels each want their own camera, so the demo remembers one per figure:
 
-- **save framing (this figure)** — stores the current chart, depth and camera;
-- **write all framings to disk** — persists the whole set to
-  `outputs/presets/sp6-paper-view-preset.json`, re-read at startup;
-- **clear this figure's framing** — back to autofit.
+- **save framing for render** — stores the current chart, depth and camera for
+  this figure *and* writes the whole set to
+  `outputs/presets/sp6-paper-view-preset.json` (re-read at startup, and read by
+  the render script);
+- **clear this figure's framing** — back to autofit, and rewrites the file.
 
 Switching figures restores that figure's framing if it has one, and autofits
-otherwise. The saved bundle is `{ figures: { <id>: ViewPreset } }` — one file for
-all nine rather than nine files.
+otherwise. The saved file is one file for all nine, not nine files:
+
+```jsonc
+{ …the framing of the figure you saved last…,      // flat ViewPreset
+  "figures": { "c32": {…}, "dom-nested": {…} } }   // every framing saved so far
+```
+
+The flat top level is what makes the render script behave like every other
+family's: with no arguments it reproduces the panel you were just looking at.
+`figures` is what lets it render any of the others by id.
 
 Note `outputs/` is gitignored, so a framing set is **not** reproducible from a
 clone. If the paper's figures should be rebuildable from the repo alone, that
@@ -89,19 +98,36 @@ file needs to move somewhere tracked.
 render driver.
 
 ```sh
+node scripts/render/sp6-paper.ts                 # the panel you framed last, as framed
 node scripts/render/sp6-paper.ts c32 15
 node scripts/render/sp6-paper.ts thin-1 15 --tone 0.5 --gamma 0.8
 ```
 
 Arguments are FIGURE ids (`arith-1`…`arith-3`, `thin-1`…`thin-3`, `c47`, `c55`,
-`c32`), not catalog labels. Every figure is seeded from the pinned γ = TBT, and
-the banner prints that figure's spectral gap, flagging anything under
-`PAPER_MIN_GAP`.
+`c32`, `dom-base`, `dom-rotated`, `dom-nested`), not catalog labels. Every figure
+is seeded from the pinned γ = TBT, and the banner prints that figure's spectral
+gap, flagging anything under `PAPER_MIN_GAP`.
 
-Framing comes from "save framing for render" in the demo, which the script reads
-by default; `--no-preset` forces the PCA autofit. One caveat: a preset holds
-exactly **one** figure, so producing the whole nine-panel set means re-framing
-each one, or rendering the rest with `--no-preset`.
+Framing comes from "save framing for render" in the demo. Naming a figure renders
+*that* figure's saved camera, chart and domain copies, so the whole set goes out
+without re-framing between runs:
+
+```sh
+for f in arith-1 arith-2 arith-3 thin-1 thin-2 thin-3 c47 c55 c32; do
+  node scripts/render/sp6-paper.ts $f 15
+done
+```
+
+A figure you never framed falls back to the PCA autofit rather than borrowing
+another panel's camera, and `--no-preset` forces the autofit everywhere. A depth
+typed on the command line beats the depth the figure was framed at — frame at 12,
+render at 15.
+
+One deliberate departure from the screen, on the domain figures: linework behind
+the body is drawn at **half width and a third of the opacity** under the glass —
+the hidden-line cue that makes the wireframe read as a solid on the page. The
+viewer has no such cue (one tube weight, dimmed only by the translucent body), so
+`--back-edges 1` reproduces the screen exactly if you want it.
 
 Depth is expensive here — the free walk on {A, A⁻¹, B, B⁻¹} is a 3^N tree, so
 depth 15 is ≈28.7M words. The driver streams the orbit, so that is time, not RAM.

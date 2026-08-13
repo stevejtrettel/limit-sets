@@ -64,6 +64,16 @@ export function matMul(P: Mat, Q: Mat): Mat {
   return R;
 }
 
+/** Transpose Mᵀ. */
+export function matTranspose(M: Mat): Mat {
+  const n = matDim(M);
+  const R = new Float64Array(n * n);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) R[c * n + r] = M[r * n + c];
+  }
+  return R;
+}
+
 /** Trace (sum of the diagonal). */
 export function matTrace(M: Mat): number {
   const n = matDim(M);

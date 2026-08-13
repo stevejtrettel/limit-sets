@@ -15,9 +15,11 @@
  *     paper claims — so a bad swap is caught while curating.
  *   - It remembers a framing PER FIGURE. Nine panels that each need their own
  *     camera would otherwise mean re-framing every time you switch. "save
- *     framing" stores the current view for the current figure; "write all
- *     framings" persists the whole set to
- *     outputs/presets/sp6-paper-view-preset.json, which is re-read at startup.
+ *     framing for render" stores the current view for the current figure AND
+ *     writes the whole set to outputs/presets/sp6-paper-view-preset.json, which
+ *     is re-read at startup and which scripts/render/sp6-paper.ts renders from.
+ *     The file's top level is the figure framed last (so the render script with
+ *     no arguments reproduces this screen); `figures` holds the rest.
  *
  * Everything else is the standard generic machinery: BFS orbit → projective
  * chart → instanced spheres.
@@ -36,6 +38,7 @@ import {
 } from '@/examples/hypergeometric/paperFigures';
 import { paletteForSymplectic as paletteForScheme } from '@/examples/hypergeometric/palette';
 import type { ViewPreset } from '@/examples/hypergeometric/viewPreset';
+import { paperPresetFile, framingsFrom } from '@/examples/hypergeometric/paperPreset';
 import { embeddingFromPreset } from '@/core/viewPreset';
 import type { GroupAction } from '@/core/group';
 import { generateOrbit, type Orbit } from '@/core/orbit';
@@ -45,8 +48,8 @@ import {
 import { schemeForColorDepth } from '@/render/colorScheme.ts';
 // Domain layer — used by the Fig 4 figures (C-32's ping-pong domain).
 import {
-  c32Chart, coneBoundedInChart, copiesFor, copyCone,
-  DEFAULT_COORD, DEFAULT_DENOM, DEFAULT_AXES,
+  c32Chart, coneBoundedInChart, copiesFor, baseCopies, copyCone,
+  DEFAULT_COORD, DEFAULT_DENOM, DEFAULT_AXES, type Copy,
 } from '@/examples/hypergeometric/c32-domain';
 import { coneDomainMesh } from '@/app/convexMesh';
 
@@ -126,6 +129,9 @@ function applyChartSelection(value: string): void {
 
 const DOMAIN_SIZE = 0.006;
 const DOMAIN_BODY_OPACITY = 0.35;
+/** The containing K, when a figure draws its copies inside it: light gray, half
+ *  the body, a thinner wire — the room, not a seventh copy. */
+const CONTAINER_COLOR = 0x9aa4ae;
 let domainObjs: ReturnType<typeof coneDomainMesh>[] = [];
 
 function clearDomain(): void {
@@ -133,30 +139,36 @@ function clearDomain(): void {
   domainObjs = [];
 }
 
+function addCopy(copy: Copy, faint: boolean): void {
+  const cone = copyCone(copy.g);
+  const dim = faint ? 0.6 : 1;
+  const d = coneDomainMesh(cone, currentProj, {
+    edgeColor: faint ? CONTAINER_COLOR : copy.edge, tubeRadius: DOMAIN_SIZE * dim,
+    vertexColor: faint ? CONTAINER_COLOR : copy.vertex, vertexRadius: DOMAIN_SIZE * 1.6 * dim,
+    bodyColor: faint ? CONTAINER_COLOR : copy.body,
+    bodyOpacity: DOMAIN_BODY_OPACITY * (faint ? 0.5 : 1),
+  }, {
+    showVertices: true, showEdges: true, showBody: true,   // wireframe + body
+    showInterior: false, hullEdges: true,
+  });
+  app.scene.add(d.group);
+  domainObjs.push(d);
+  if (!coneBoundedInChart(cone, currentProj)) {
+    console.warn(
+      `[${GROUP_TAG}] ${currentFigure.label}: ${copy.label} is UNBOUNDED in this ` +
+      'chart, so it draws as two pieces running to infinity. The "ℙ(K)-adapted" ' +
+      'chart is the framing where the copies are bounded.',
+    );
+  }
+}
+
 function rebuildDomain(): void {
   clearDomain();
   const spec = currentFigure.domain;
   if (!spec) return;
-  for (const copy of copiesFor(spec.copies)) {
-    const cone = copyCone(copy.g);
-    const d = coneDomainMesh(cone, currentProj, {
-      edgeColor: copy.edge, tubeRadius: DOMAIN_SIZE,
-      vertexColor: copy.vertex, vertexRadius: DOMAIN_SIZE * 1.6,
-      bodyColor: copy.body, bodyOpacity: DOMAIN_BODY_OPACITY,
-    }, {
-      showVertices: true, showEdges: true, showBody: true,   // wireframe + body
-      showInterior: false, hullEdges: true,
-    });
-    app.scene.add(d.group);
-    domainObjs.push(d);
-    if (!coneBoundedInChart(cone, currentProj)) {
-      console.warn(
-        `[${GROUP_TAG}] ${currentFigure.label}: ${copy.label} is UNBOUNDED in this ` +
-        'chart, so it draws as two pieces running to infinity. The "ℙ(K)-adapted" ' +
-        'chart is the framing where the copies are bounded.',
-      );
-    }
-  }
+  // K first, so the copies sit inside it — the containment IS the figure's claim.
+  if (spec.container) addCopy(baseCopies()[0], true);
+  for (const copy of copiesFor(spec.copies)) addCopy(copy, false);
 }
 
 /**
@@ -315,33 +327,39 @@ panel.separator();
 
 // ─── Per-figure framing ─────────────────────────────────────────────────────
 
-panel.button({
-  label: 'save framing (this figure)',
-  onClick: () => {
-    framings.set(currentFigure.id, currentFraming());
-    frameStatus.flash(`framed ${currentFigure.label} — ${framings.size}/${FIGURES.length} stored`, 2500, '#9ec79e');
-    updateUI();
-  },
-});
+/**
+ * Persist the whole set, in the shape `paperPreset` defines and the render script
+ * reads. One button, one click — a framing saved but never written is a framing
+ * the renderer cannot see, which is the whole failure this button design avoids.
+ *
+ * `note` replaces the status line only on success; a failed write (no dev server
+ * — the clipboard fallback) must say so rather than claim a save.
+ */
+async function writeFramings(note: string): Promise<void> {
+  const file = paperPresetFile(framings.get(currentFigure.id) ?? null, Object.fromEntries(framings));
+  await saveViewPreset(GROUP_TAG, file, (msg, ok) =>
+    frameStatus.flash(ok ? note : msg, 3000, ok ? '#9ec79e' : '#d9a55c'));
+}
 
 panel.button({
-  label: 'write all framings to disk',
+  label: 'save framing for render',
   onClick: async () => {
-    framings.set(currentFigure.id, currentFraming());   // don't lose the live one
-    const bundle = { figures: Object.fromEntries(framings) };
-    await saveViewPreset(GROUP_TAG, bundle, (msg, ok) =>
-      frameStatus.flash(msg, 3000, ok ? '#9ec79e' : '#d9a55c'));
+    framings.set(currentFigure.id, currentFraming());
+    updateUI();
+    await writeFramings(
+      `framed ${currentFigure.label} → ${GROUP_TAG}-view-preset.json — ${framings.size}/${FIGURES.length} stored`);
   },
 });
 
 panel.button({
   label: 'clear this figure’s framing',
-  onClick: () => {
+  onClick: async () => {
     framings.delete(currentFigure.id);
     applyChartSelection(selChart.value);
     rebuildMesh(true);
-    frameStatus.flash(`cleared ${currentFigure.label}`, 2000, '#d9a55c');
+    rebuildDomain();
     updateUI();
+    await writeFramings(`cleared ${currentFigure.label} — ${framings.size}/${FIGURES.length} stored`);
   },
 });
 
@@ -400,14 +418,12 @@ void (async () => {
   try {
     const r = await fetch(PRESET_URL);
     if (!r.ok) return;
-    const data = await r.json() as { figures?: Record<string, ViewPreset> };
-    for (const [id, p] of Object.entries(data.figures ?? {})) {
-      if (FIGURES.some((f) => f.id === id)) framings.set(id, p);
-    }
+    const saved = framingsFrom(await r.json(), (id) => FIGURES.some((f) => f.id === id));
+    for (const [id, p] of saved) framings.set(id, p);
     if (framings.size === 0) return;
     console.log(`[${GROUP_TAG}] restored ${framings.size} saved framing(s)`);
     const live = framings.get(currentFigure.id);
-    if (live) applyFraming(live);
+    if (live) { applyFraming(live); rebuildDomain(); }   // the framing may have changed chart
     updateUI();
   } catch { /* no dev server / no preset yet — autofit is fine */ }
 })();

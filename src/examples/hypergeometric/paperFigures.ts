@@ -69,8 +69,14 @@ export interface PaperFigure {
    * Hence `rosette` for the rotations — it is the only system in which all six
    * Sᵏ·K are simultaneously bounded, which is exactly what it was built for —
    * and the u-basis "known-good framing" for the other two.
+   *
+   * `container` additionally draws the original K, faint and behind, around the
+   * copies. On the nesting figure that outer body IS the statement — T⁻¹Sᵏ·K ⊆ K
+   * is the ping-pong inclusion the thinness proof rests on, and without K in the
+   * picture the reader sees six bodies and no containment. Meaningless in `base`
+   * mode, where the copies already are K.
    */
-  domain?: { copies: CopyMode; coord: string };
+  domain?: { copies: CopyMode; coord: string; container?: boolean };
 }
 
 /**
@@ -130,8 +136,8 @@ export const FIGURES: readonly PaperFigure[] = [
     domain: { copies: 'rotated', coord: 'rosette' },
     caption: 'the six rotations Sᵏ·K, k = 0…5' },
   { id: 'dom-nested', label: 'Fig 4c', row: 'domain', from: 'C-32',
-    domain: { copies: 'nested', coord: 'u' },
-    caption: 'their images T⁻¹Sᵏ·K — the ping-pong step' },
+    domain: { copies: 'nested', coord: 'u', container: true },
+    caption: 'their images T⁻¹Sᵏ·K, drawn inside K — the ping-pong step' },
 ];
 
 export const ROW_TITLES: Record<FigureRow, string> = {

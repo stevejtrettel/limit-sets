@@ -235,6 +235,15 @@ node scripts/render/o5-explorer.ts g48 18     # auto-fit mode (no preset)
 PNGs land in `outputs/<family>/` (gitignored). Memory floor is ~48 bytes/BFS
 node (depth 14 ≈ 460 MB); pass `node --max-old-space-size=8192 …` for deep runs.
 
+Adding `--inst` to any of these commands exports a **`.inst` sphere cloud** for
+the path tracer instead of rasterizing — same action/seed/embedding pipeline,
+but the embedded ℝ³ orbit is deduped on a voxel grid and written with a
+constant per-cloud radius plus a `hits` scalar column (per-voxel visit counts —
+the density the PNGs tone-map, for re-deriving radii/colors renderer-side).
+Knobs (`--inst-res`, `--inst-extent`, `--inst-radius`, `--inst-crop`,
+`--inst-max`) are documented in `renderDriver.ts`; the format writer and the
+collector live in `src/render/inst.ts`, gated by `scripts/tests/inst-gates.ts`.
+
 ---
 
 ## Adding a new example or family

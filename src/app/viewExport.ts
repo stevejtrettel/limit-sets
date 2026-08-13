@@ -57,7 +57,7 @@ export async function saveViewPreset(
     });
     if (r.ok) {
       saved = true;
-      onStatus(`saved to scripts/${family}-view-preset.json — run the ${family} render script`, true);
+      onStatus(`saved to outputs/presets/${family}-view-preset.json — run the ${family} render script`, true);
     }
   } catch { /* fall through to clipboard */ }
 

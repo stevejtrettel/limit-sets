@@ -81,6 +81,37 @@ const EMPTY: Hull3 = {
 
 interface Tri { a: number; b: number; c: number; n: Vec3; off: number; alive: boolean }
 
+/** How many times a point deferred by the horizon check is retried (see `insert`). */
+const MAX_RETRY_PASSES = 4;
+
+/**
+ * Do these directed edges form exactly one closed cycle — each vertex entered
+ * once and left once, and all of them on a single loop? That is what the horizon
+ * of a visible cap looks like on a convex surface; anything else means the cap
+ * was mis-identified and must not be stitched.
+ */
+function isClosedCycle(edges: readonly (readonly [number, number])[]): boolean {
+  if (edges.length < 3) return false;
+  const next = new Map<number, number>();
+  const indeg = new Map<number, number>();
+  for (const [u, v] of edges) {
+    if (next.has(u)) return false;                      // vertex left twice
+    next.set(u, v);
+    indeg.set(v, (indeg.get(v) ?? 0) + 1);
+  }
+  for (const [v, d] of indeg) if (d !== 1 || !next.has(v)) return false;
+  // One loop, not several: walking from any start must return in exactly |edges|.
+  const start = edges[0][0];
+  let at = start;
+  for (let k = 0; k < edges.length; k++) {
+    const to = next.get(at);
+    if (to === undefined) return false;
+    at = to;
+    if (at === start) return k === edges.length - 1;
+  }
+  return false;
+}
+
 /** Convex hull of `points` in ℝ³. Duplicate and interior points are harmless. */
 export function convexHull3(points: readonly Vec3[], opts: Hull3Options = {}): Hull3 {
   const n = points.length;
@@ -154,27 +185,53 @@ export function convexHull3(points: readonly Vec3[], opts: Hull3Options = {}): H
   const isSeed = new Set(seeds);
   const key = (u: number, v: number): number => u * n + v;
 
-  for (let i = 0; i < n; i++) {
-    if (isSeed.has(i)) continue;
+  /**
+   * Insert one point. Returns false when its horizon is not a single closed
+   * cycle — the caller then leaves the point out for now.
+   *
+   * The horizon of a visible cap on a convex surface IS one closed cycle. On a
+   * flat, wide-range cloud — the shadow of a body truncated at infinity, say —
+   * the eps-visibility test can report a cap that is not simply connected, and
+   * stitching that gives overlapping triangles. From then on the surface is no
+   * longer convex, so later points see ever more faces and the construction runs
+   * away: one measured case grew 177 points into 982,797 triangles (χ = 982,755
+   * — not even a closed surface) and took 8 s, and the same case at figure size
+   * exhausted the heap. Checking the cycle is what keeps the result a genuine
+   * convex surface.
+   */
+  const insert = (i: number): boolean => {
     const p = points[i];
-
     const visible: Tri[] = [];
     for (const t of tris) {
       if (t.alive && dot(t.n, p) - t.off > eps) visible.push(t);
     }
-    if (visible.length === 0) continue;       // inside (or on) the current hull
+    if (visible.length === 0) return true;    // inside (or on) the current hull
 
     // Horizon = directed edges of the visible cap whose reverse is NOT visible.
     const dirs = new Set<number>();
     for (const t of visible) { dirs.add(key(t.a, t.b)); dirs.add(key(t.b, t.c)); dirs.add(key(t.c, t.a)); }
     const horizon: [number, number][] = [];
     for (const t of visible) {
-      t.alive = false;
       for (const [u, v] of [[t.a, t.b], [t.b, t.c], [t.c, t.a]] as [number, number][]) {
         if (!dirs.has(key(v, u))) horizon.push([u, v]);
       }
     }
+    if (!isClosedCycle(horizon)) return false;
+    for (const t of visible) t.alive = false;
     for (const [u, v] of horizon) addTri(u, v, i);
+    return true;
+  };
+
+  // A point deferred by that check is retried once the surface has grown, since
+  // the cap it sees changes as neighbours go in; retries stop as soon as a pass
+  // places nothing. Whatever is still outside at the end is left out, and
+  // `hullViolation` reports it — an honest small residual, never a runaway.
+  let pending: number[] = [];
+  for (let i = 0; i < n; i++) if (!isSeed.has(i) && !insert(i)) pending.push(i);
+  for (let pass = 0; pass < MAX_RETRY_PASSES && pending.length > 0; pass++) {
+    const deferred = pending.filter((i) => !insert(i));
+    if (deferred.length === pending.length) break;      // no progress — stop
+    pending = deferred;
   }
 
   const live = tris.filter((t) => t.alive);
