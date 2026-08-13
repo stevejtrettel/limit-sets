@@ -40,3 +40,8 @@ outputs/
 
 # Holding area for root cleanup (papers / pics / tex to sort or discard)
 archive/
+
+# GitHub Pages build (scripts/build-all.mjs)
+dist-pages
+demos/*/index.html
+demos/__pages
